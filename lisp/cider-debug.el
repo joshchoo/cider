@@ -751,12 +751,19 @@ The boolean value of FORCE will be sent in the reply."
   (interactive (list (cider--uppercase-command-p)))
   (unless cider--debug-mode
     (user-error "`cider-debug-move-here' only makes sense during a debug session"))
-  (let ((here (point)))
+  ;; If point is in the middle of a symbol, snap to end of it so
+  ;; that `here' is at a sexp boundary the coordinate finder can reach.
+  (let* ((here (point))
+         (bounds (bounds-of-thing-at-point 'symbol))
+         (here (if (and bounds (> here (car bounds)) (< here (cdr bounds)))
+                   (cdr bounds)
+                 here)))
     (nrepl-dbind-response cider--debug-mode-response (line column)
       (if (and line column (buffer-file-name))
           (progn ;; Get to the proper line & column in the file
             (forward-line (1- (- line (line-number-at-pos))))
-            (move-to-column column))
+            ;; Inverse of `cider-column-number-at-pos' (1-based to 0-based).
+            (move-to-column (max 0 (1- column))))
         (beginning-of-defun-raw))
       ;; Is HERE inside the sexp being debugged?
       (when (or (< here (point))
@@ -764,9 +771,12 @@ The boolean value of FORCE will be sent in the reply."
                   (clojure-forward-logical-sexp 1)
                   (> here (point))))
         (user-error "Point is outside the sexp being debugged"))
-      ;; Move forward until start of sexp.
+      ;; Move forward past comments/whitespace to the start of the sexp.
       (comment-normalize-vars t)
       (comment-forward (point-max))
+      ;; If we're not at an opening delimiter, fall back to syntax-aware navigation.
+      (unless (looking-at (rx (or "(" "[" "#{" "{")))
+        (ignore-errors (backward-up-list)))
       ;; Find the coordinate and send it.
       (cider-debug-mode-send-reply
        (format "{:response :here, :coord %s :force? %s}"
